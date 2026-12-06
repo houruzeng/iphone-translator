@@ -37,6 +37,8 @@ final class TranslationEngine {
     private let session: URLSession
     private var modelFallbackMap: [String: String] = [:]
     private var modelsRejectingThinkingConfig = Set<String>()
+    private var openAIChatModelCache: [String: String] = [:]
+    private var groqWhisperModelCache: String?
 
     init() {
         let config = URLSessionConfiguration.default
@@ -100,6 +102,7 @@ final class TranslationEngine {
         case .geminiFree:
             return try await translateAudioWithGemini(wavData: wavData, settings: settings)
         case .groqFree:
+            let startTime = Date()
             let transcript = try await transcribeAudioWithGroq(wavData: wavData, apiKey: settings.groqAPIKey)
             let cleaned = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
             guard cleaned.count >= 2 else {
@@ -108,13 +111,20 @@ final class TranslationEngine {
             if SubtitleFormatter.isMostlyChinese(cleaned) {
                 return TranslationResult(skip: true, original: cleaned, translation: "", engineBadge: provider.shortBadge)
             }
-            return try await translateTextWithOpenAICompatible(
+            let chatResult = try await translateTextWithOpenAICompatible(
                 cleaned,
                 baseURL: "https://api.groq.com/openai/v1",
                 apiKey: settings.groqAPIKey,
                 model: settings.groqChatModel,
                 style: settings.style,
-                badge: "Groq 語音"
+                badge: "Groq 聽譯"
+            )
+            let elapsed = String(format: "%.1fs", Date().timeIntervalSince(startTime))
+            return TranslationResult(
+                skip: chatResult.skip,
+                original: chatResult.original.isEmpty ? cleaned : chatResult.original,
+                translation: chatResult.translation,
+                engineBadge: "Groq 聽譯 \(elapsed)"
             )
         case .zeroKeyFree, .openAICompatible:
             throw TranslationEngineError.audioNotSupportedByProvider
@@ -351,7 +361,7 @@ final class TranslationEngine {
         return text
     }
 
-    // MARK: - OpenAI / Groq Compatible API
+    // MARK: - OpenAI / Groq Compatible API（含自動偵測最新模型與 404 自癒）
 
     private func translateTextWithOpenAICompatible(
         _ text: String,
@@ -366,25 +376,135 @@ final class TranslationEngine {
             throw TranslationEngineError.missingAPIKey(badge)
         }
 
+        let startTime = Date()
         let trimmedBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: "\(trimmedBase)/chat/completions") else {
+        let requestedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cacheKey = "\(trimmedBase)|\(requestedModel)"
+
+        let initialModel: String
+        if requestedModel.isEmpty || requestedModel.lowercased() == "auto" {
+            if let cached = openAIChatModelCache[cacheKey] {
+                initialModel = cached
+            } else {
+                let discovered = await discoverAvailableOpenAIChatModels(baseURL: trimmedBase, apiKey: cleanKey)
+                initialModel = discovered.first ?? "llama-3.1-8b-instant"
+                openAIChatModelCache[cacheKey] = initialModel
+            }
+        } else {
+            initialModel = openAIChatModelCache[cacheKey] ?? requestedModel
+        }
+
+        let rawContent = try await performOpenAIChatWithAutoFallback(
+            baseURL: trimmedBase,
+            apiKey: cleanKey,
+            preferredModel: initialModel,
+            cacheKey: cacheKey,
+            text: text,
+            style: style
+        )
+
+        let elapsed = String(format: "%.1fs", Date().timeIntervalSince(startTime))
+        return try parseStructuredJSON(rawContent, fallbackOriginal: text, badge: "\(badge) \(elapsed)")
+    }
+
+    private func performOpenAIChatWithAutoFallback(
+        baseURL: String,
+        apiKey: String,
+        preferredModel: String,
+        cacheKey: String,
+        text: String,
+        style: TranslationStyle
+    ) async throws -> String {
+        do {
+            return try await performOpenAIChatRequest(
+                baseURL: baseURL,
+                apiKey: apiKey,
+                model: preferredModel,
+                text: text,
+                style: style,
+                useJSONFormat: true
+            )
+        } catch TranslationEngineError.httpError(400, let detail) where detail.lowercased().contains("json") {
+            // 部分模型不支援嚴格 json_object 模式，移除參數重試
+            return try await performOpenAIChatRequest(
+                baseURL: baseURL,
+                apiKey: apiKey,
+                model: preferredModel,
+                text: text,
+                style: style,
+                useJSONFormat: false
+            )
+        } catch TranslationEngineError.httpError(let code, let detail) where code == 404 || detail.lowercased().contains("model") {
+            let discovered = await discoverAvailableOpenAIChatModels(baseURL: baseURL, apiKey: apiKey)
+            var candidates = discovered.filter { $0 != preferredModel }
+            for fallback in ["llama-3.1-8b-instant", "openai/gpt-oss-20b", "qwen/qwen3-32b", "openai/gpt-oss-120b"] {
+                if fallback != preferredModel && !candidates.contains(fallback) {
+                    candidates.append(fallback)
+                }
+            }
+
+            var lastError: Error = TranslationEngineError.httpError(code, detail)
+            for candidate in candidates.prefix(5) {
+                do {
+                    let result = try await performOpenAIChatRequest(
+                        baseURL: baseURL,
+                        apiKey: apiKey,
+                        model: candidate,
+                        text: text,
+                        style: style,
+                        useJSONFormat: true
+                    )
+                    openAIChatModelCache[cacheKey] = candidate
+                    return result
+                } catch TranslationEngineError.httpError(400, let subDetail) where subDetail.lowercased().contains("json") {
+                    if let result = try? await performOpenAIChatRequest(
+                        baseURL: baseURL,
+                        apiKey: apiKey,
+                        model: candidate,
+                        text: text,
+                        style: style,
+                        useJSONFormat: false
+                    ) {
+                        openAIChatModelCache[cacheKey] = candidate
+                        return result
+                    }
+                } catch {
+                    lastError = error
+                }
+            }
+            throw lastError
+        }
+    }
+
+    private func performOpenAIChatRequest(
+        baseURL: String,
+        apiKey: String,
+        model: String,
+        text: String,
+        style: TranslationStyle,
+        useJSONFormat: Bool
+    ) async throws -> String {
+        guard let url = URL(string: "\(baseURL)/chat/completions") else {
             throw TranslationEngineError.invalidURL
         }
 
-        let body: [String: Any] = [
-            "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
-            "temperature": 0.3,
-            "response_format": ["type": "json_object"],
+        var body: [String: Any] = [
+            "model": model,
+            "temperature": 0.25,
+            "max_tokens": 240,
             "messages": [
                 ["role": "system", "content": AppConstants.systemPrompt(style: style)],
-                ["role": "user", "content": text]
+                ["role": "user", "content": "自動偵測語言並翻成自然台灣繁體中文：\n\(text)"]
             ]
         ]
+        if useJSONFormat {
+            body["response_format"] = ["type": "json_object"]
+        }
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (data, response) = try await session.data(for: request)
@@ -393,7 +513,7 @@ final class TranslationEngine {
         }
         guard (200...299).contains(http.statusCode) else {
             let errText = String(data: data, encoding: .utf8) ?? ""
-            throw TranslationEngineError.httpError(http.statusCode, String(errText.prefix(200)))
+            throw TranslationEngineError.httpError(http.statusCode, String(errText.prefix(260)))
         }
 
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -402,8 +522,80 @@ final class TranslationEngine {
               let content = message["content"] as? String else {
             throw TranslationEngineError.invalidResponse("無法解析聊天回應")
         }
+        return content
+    }
 
-        return try parseStructuredJSON(content, fallbackOriginal: text, badge: badge)
+    private func discoverAvailableOpenAIChatModels(baseURL: String, apiKey: String) async -> [String] {
+        guard let url = URL(string: "\(baseURL)/models") else { return [] }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = json["data"] as? [[String: Any]] else {
+            return []
+        }
+
+        let excludedKeywords = ["whisper", "guard", "safeguard", "tts", "playai", "orpheus", "embed", "allam", "compound", "speech", "audio"]
+        let ids: [String] = list.compactMap { item in
+            guard let id = item["id"] as? String else { return nil }
+            if let active = item["active"] as? Bool, !active { return nil }
+            let lower = id.lowercased()
+            if excludedKeywords.contains(where: { lower.contains($0) }) { return nil }
+            return id
+        }
+
+        // 依多語自然翻譯能力與極速回應排序（優先 Llama 4 / Llama 3.1 Instant / GPT-OSS）
+        func priorityScore(_ id: String) -> Int {
+            let l = id.lowercased()
+            if l.contains("llama-4") { return 100 }
+            if l.contains("llama-3.1-8b-instant") { return 96 }
+            if l.contains("gpt-oss-20b") { return 92 }
+            if l.contains("qwen") && !l.contains("thinking") { return 88 }
+            if l.contains("gpt-oss-120b") { return 84 }
+            if l.contains("llama-3") { return 80 }
+            if l.contains("gemma") { return 70 }
+            return 50
+        }
+
+        return ids.sorted { lhs, rhs in
+            let s1 = priorityScore(lhs)
+            let s2 = priorityScore(rhs)
+            if s1 != s2 { return s1 > s2 }
+            return lhs.localizedStandardCompare(rhs) == .orderedDescending
+        }
+    }
+
+    private func discoverAvailableGroqWhisperModels(apiKey: String) async -> [String] {
+        guard let url = URL(string: "https://api.groq.com/openai/v1/models") else { return [] }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = json["data"] as? [[String: Any]] else {
+            return []
+        }
+
+        let ids: [String] = list.compactMap { item in
+            guard let id = item["id"] as? String else { return nil }
+            let l = id.lowercased()
+            guard l.contains("whisper") else { return nil }
+            return id
+        }
+
+        return ids.sorted { lhs, rhs in
+            if lhs.contains("turbo") != rhs.contains("turbo") {
+                return lhs.contains("turbo")
+            }
+            return lhs > rhs
+        }
     }
 
     private func transcribeAudioWithGroq(wavData: Data, apiKey: String) async throws -> String {
@@ -411,6 +603,30 @@ final class TranslationEngine {
         guard !cleanKey.isEmpty else {
             throw TranslationEngineError.missingAPIKey("Groq")
         }
+
+        let preferred = groqWhisperModelCache ?? "whisper-large-v3-turbo"
+        do {
+            return try await performGroqWhisperUpload(wavData: wavData, apiKey: cleanKey, model: preferred)
+        } catch TranslationEngineError.httpError(let code, let detail) where code == 404 || detail.lowercased().contains("model") {
+            var candidates = await discoverAvailableGroqWhisperModels(apiKey: cleanKey).filter { $0 != preferred }
+            if preferred != "whisper-large-v3" && !candidates.contains("whisper-large-v3") {
+                candidates.append("whisper-large-v3")
+            }
+            var lastError: Error = TranslationEngineError.httpError(code, detail)
+            for candidate in candidates.prefix(3) {
+                do {
+                    let text = try await performGroqWhisperUpload(wavData: wavData, apiKey: cleanKey, model: candidate)
+                    groqWhisperModelCache = candidate
+                    return text
+                } catch {
+                    lastError = error
+                }
+            }
+            throw lastError
+        }
+    }
+
+    private func performGroqWhisperUpload(wavData: Data, apiKey: String, model: String) async throws -> String {
         guard let url = URL(string: "https://api.groq.com/openai/v1/audio/transcriptions") else {
             throw TranslationEngineError.invalidURL
         }
@@ -418,13 +634,13 @@ final class TranslationEngine {
         let boundary = "Boundary-\(UUID().uuidString)"
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.setValue("Bearer \(cleanKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
         var body = Data()
         body.append("--\(boundary)\r\n".data(using: .utf8)!)
         body.append("Content-Disposition: form-data; name=\"model\"\r\n\r\n".data(using: .utf8)!)
-        body.append("whisper-large-v3-turbo\r\n".data(using: .utf8)!)
+        body.append("\(model)\r\n".data(using: .utf8)!)
 
         body.append("--\(boundary)\r\n".data(using: .utf8)!)
         body.append("Content-Disposition: form-data; name=\"response_format\"\r\n\r\n".data(using: .utf8)!)
@@ -444,7 +660,7 @@ final class TranslationEngine {
         }
         guard (200...299).contains(http.statusCode) else {
             let errText = String(data: data, encoding: .utf8) ?? ""
-            throw TranslationEngineError.httpError(http.statusCode, String(errText.prefix(200)))
+            throw TranslationEngineError.httpError(http.statusCode, String(errText.prefix(240)))
         }
 
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],

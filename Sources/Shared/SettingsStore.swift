@@ -15,6 +15,9 @@ final class SettingsStore {
         if decoded.geminiModel == "gemini-2.5-flash" || decoded.geminiModel == "gemini-2.0-flash" {
             decoded.geminiModel = "gemini-3.5-flash-lite"
         }
+        if decoded.groqChatModel == "llama-3.3-70b-versatile" || decoded.groqChatModel.isEmpty {
+            decoded.groqChatModel = "auto"
+        }
         return decoded
     }
 

@@ -106,10 +106,22 @@ struct SettingsView: View {
                     .buttonStyle(.borderless)
                 }
 
-                Picker("文字翻譯模型", selection: $appState.settings.groqChatModel) {
-                    Text("llama-3.3-70b-versatile（推薦・最自然）").tag("llama-3.3-70b-versatile")
-                    Text("llama-3.1-8b-instant（超快・高免費額度）").tag("llama-3.1-8b-instant")
+                if !appState.settings.groqAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("✅ 已填入 Key（共 \(appState.settings.groqAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).count) 字元）")
+                        .font(.caption)
+                        .foregroundStyle(.green)
                 }
+
+                Picker("文字翻譯模型", selection: $appState.settings.groqChatModel) {
+                    Text("自動選擇目前最快可用模型（推薦）").tag("auto")
+                    Text("llama-3.1-8b-instant（超快）").tag("llama-3.1-8b-instant")
+                    Text("openai/gpt-oss-20b（高自然度）").tag("openai/gpt-oss-20b")
+                    Text("qwen/qwen3-32b（多語／亞洲語言強）").tag("qwen/qwen3-32b")
+                }
+
+                Text("選擇「自動」時會直接向 Groq 查詢你帳號目前可用的最新免費模型，再也不會遇到模型停用 404。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
 
                 if let url = URL(string: "https://console.groq.com/keys") {
                     Link(destination: url) {

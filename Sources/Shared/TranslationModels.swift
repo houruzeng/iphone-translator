@@ -153,7 +153,7 @@ struct TranslatorSettings: Codable, Equatable {
 
     // Groq Free Tier
     var groqAPIKey: String = ""
-    var groqChatModel: String = "llama-3.3-70b-versatile"
+    var groqChatModel: String = "auto"
 
     // Custom OpenAI-compatible
     var customBaseURL: String = "https://api.openai.com/v1"
@@ -176,7 +176,7 @@ struct TranslatorSettings: Codable, Equatable {
         geminiAPIKey = try c.decodeIfPresent(String.self, forKey: .geminiAPIKey) ?? ""
         geminiModel = try c.decodeIfPresent(String.self, forKey: .geminiModel) ?? "gemini-3.5-flash-lite"
         groqAPIKey = try c.decodeIfPresent(String.self, forKey: .groqAPIKey) ?? ""
-        groqChatModel = try c.decodeIfPresent(String.self, forKey: .groqChatModel) ?? "llama-3.3-70b-versatile"
+        groqChatModel = try c.decodeIfPresent(String.self, forKey: .groqChatModel) ?? "auto"
         customBaseURL = try c.decodeIfPresent(String.self, forKey: .customBaseURL) ?? "https://api.openai.com/v1"
         customAPIKey = try c.decodeIfPresent(String.self, forKey: .customAPIKey) ?? ""
         customModel = try c.decodeIfPresent(String.self, forKey: .customModel) ?? "gpt-4o-mini"
