@@ -40,6 +40,7 @@ final class AppState: ObservableObject {
     private var bridgeForceOCRToken: Int = 0
 
     private var lastBroadcastHeartbeat: Date?
+    private var lastAudioActivityDate: Date?
     private var watchdogTimer: Timer?
     private var isProcessingText = false
     private var isProcessingAudio = false
@@ -221,6 +222,12 @@ final class AppState: ObservableObject {
                 isBroadcasting = true
                 audioKeeper.activate()
             }
+            // 在「全自動」模式下，若影片剛有語音進來（6 秒內），除非使用者手動按強制重翻，否則優先顯示影片語音字幕不被畫面雜字覆蓋
+            if settings.captureMode == .autoBoth && payload.force != true,
+               let lastAudio = lastAudioActivityDate,
+               Date().timeIntervalSince(lastAudio) < 6.0 {
+                return
+            }
             guard let text = payload.text, !text.isEmpty else { return }
             enqueueScreenTextTranslation(text)
 
@@ -232,6 +239,7 @@ final class AppState: ObservableObject {
             guard let b64 = payload.audioWavBase64,
                   let wavData = Data(base64Encoded: b64),
                   wavData.count > 1000 else { return }
+            lastAudioActivityDate = Date()
             enqueueAudioTranslation(wavData)
         }
     }

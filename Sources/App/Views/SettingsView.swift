@@ -5,6 +5,8 @@ struct SettingsView: View {
     @State private var testInput = "Bro really thought he could pull that off, ngl he's completely cooked lol"
     @State private var testOutput: String = ""
     @State private var isTesting = false
+    @State private var showGeminiKey = false
+    @State private var showGroqKey = false
 
     var body: some View {
         NavigationStack {
@@ -41,15 +43,40 @@ struct SettingsView: View {
         switch appState.settings.provider {
         case .geminiFree:
             Section("Google Gemini 免費 API 設定") {
-                SecureField("貼上免費 Gemini API Key (AIza...)", text: $appState.settings.geminiAPIKey)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                HStack {
+                    if showGeminiKey {
+                        TextField("貼上免費 Gemini API Key", text: $appState.settings.geminiAPIKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } else {
+                        SecureField("貼上免費 Gemini API Key", text: $appState.settings.geminiAPIKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    Button {
+                        showGeminiKey.toggle()
+                    } label: {
+                        Image(systemName: showGeminiKey ? "eye.slash" : "eye")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                }
+
+                if !appState.settings.geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("✅ 已填入 Key（共 \(appState.settings.geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).count) 字元）")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                }
 
                 Picker("模型", selection: $appState.settings.geminiModel) {
-                    Text("gemini-2.5-flash（預設・語意最自然）").tag("gemini-2.5-flash")
-                    Text("gemini-2.5-flash-lite（更快・免費額度最高）").tag("gemini-2.5-flash-lite")
-                    Text("gemini-2.0-flash（備用）").tag("gemini-2.0-flash")
+                    Text("gemini-3.5-flash-lite（預設・最新免費推薦）").tag("gemini-3.5-flash-lite")
+                    Text("gemini-3.5-flash（進階自然語意）").tag("gemini-3.5-flash")
+                    Text("gemini-2.5-flash-lite（舊版備用）").tag("gemini-2.5-flash-lite")
                 }
+
+                Text("若未來 Google 更新模型名稱，App 會自動偵測你帳號最新可用的 Flash 模型，不需手動修改。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
 
                 if let url = URL(string: "https://aistudio.google.com/apikey") {
                     Link(destination: url) {
@@ -60,9 +87,24 @@ struct SettingsView: View {
 
         case .groqFree:
             Section("Groq 免費 API 設定") {
-                SecureField("貼上免費 Groq API Key (gsk_...)", text: $appState.settings.groqAPIKey)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                HStack {
+                    if showGroqKey {
+                        TextField("貼上免費 Groq API Key (gsk_...)", text: $appState.settings.groqAPIKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } else {
+                        SecureField("貼上免費 Groq API Key (gsk_...)", text: $appState.settings.groqAPIKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    Button {
+                        showGroqKey.toggle()
+                    } label: {
+                        Image(systemName: showGroqKey ? "eye.slash" : "eye")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                }
 
                 Picker("文字翻譯模型", selection: $appState.settings.groqChatModel) {
                     Text("llama-3.3-70b-versatile（推薦・最自然）").tag("llama-3.3-70b-versatile")

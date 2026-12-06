@@ -103,16 +103,24 @@ enum CaptureMode: String, CaseIterable, Codable, Identifiable {
 
 enum SpeechSourceLanguage: String, CaseIterable, Codable, Identifiable {
     case english = "en-US"
+    case thai = "th-TH"
     case japanese = "ja-JP"
     case korean = "ko-KR"
+    case vietnamese = "vi-VN"
+    case indonesian = "id-ID"
+    case cantonese = "zh-HK"
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
         case .english: return "英文 (en-US)"
+        case .thai: return "泰文 (th-TH)"
         case .japanese: return "日文 (ja-JP)"
         case .korean: return "韓文 (ko-KR)"
+        case .vietnamese: return "越南文 (vi-VN)"
+        case .indonesian: return "印尼文 (id-ID)"
+        case .cantonese: return "粵語 (zh-HK)"
         }
     }
 }
@@ -124,9 +132,9 @@ struct TranslatorSettings: Codable, Equatable {
     var showOriginalByDefault: Bool = false
     var subtitleFontScale: Double = 1.0
 
-    // Gemini Free Tier
+    // Gemini Free Tier (更新為最新可用免費模型)
     var geminiAPIKey: String = ""
-    var geminiModel: String = "gemini-2.5-flash"
+    var geminiModel: String = "gemini-3.5-flash-lite"
 
     // Groq Free Tier
     var groqAPIKey: String = ""

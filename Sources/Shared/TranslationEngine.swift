@@ -35,6 +35,7 @@ enum TranslationEngineError: LocalizedError {
 
 final class TranslationEngine {
     private let session: URLSession
+    private var modelFallbackMap: [String: String] = [:]
 
     init() {
         let config = URLSessionConfiguration.default
@@ -127,12 +128,8 @@ final class TranslationEngine {
             throw TranslationEngineError.missingAPIKey("Gemini")
         }
 
-        let model = settings.geminiModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "gemini-2.5-flash"
-            : settings.geminiModel.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let urlString = "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(apiKey)"
-        guard let url = URL(string: urlString) else { throw TranslationEngineError.invalidURL }
+        let baseModel = normalizeGeminiModel(settings.geminiModel)
+        let preferredModel = modelFallbackMap[baseModel] ?? baseModel
 
         let body: [String: Any] = [
             "systemInstruction": [
@@ -141,7 +138,7 @@ final class TranslationEngine {
             "contents": [
                 [
                     "role": "user",
-                    "parts": [["text": "以下是社群畫面擷取到的內容，請整理並翻成自然易懂的台灣繁體中文：\n\(text)"]]
+                    "parts": [["text": "以下是社群畫面擷取到的內容（可能是英文、泰文、日文、韓文或任意外語），請自動偵測語言並翻成自然易懂的台灣繁體中文：\n\(text)"]]
                 ]
             ],
             "generationConfig": [
@@ -150,7 +147,11 @@ final class TranslationEngine {
             ]
         ]
 
-        let rawText = try await performGeminiRequest(url: url, body: body)
+        let rawText = try await performGeminiRequestWithAutoFallback(
+            preferredModel: preferredModel,
+            apiKey: apiKey,
+            body: body
+        )
         return try parseStructuredJSON(rawText, fallbackOriginal: text, badge: "Gemini AI")
     }
 
@@ -160,12 +161,8 @@ final class TranslationEngine {
             throw TranslationEngineError.missingAPIKey("Gemini")
         }
 
-        let model = settings.geminiModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "gemini-2.5-flash"
-            : settings.geminiModel.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let urlString = "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent?key=\(apiKey)"
-        guard let url = URL(string: urlString) else { throw TranslationEngineError.invalidURL }
+        let baseModel = normalizeGeminiModel(settings.geminiModel)
+        let preferredModel = modelFallbackMap[baseModel] ?? baseModel
 
         let base64Audio = wavData.base64EncodedString()
         let body: [String: Any] = [
@@ -183,7 +180,7 @@ final class TranslationEngine {
                             ]
                         ],
                         [
-                            "text": "請仔細聽這段社群影片語音。若是外語人聲，請在 JSON 的 original 填入原語言逐字稿，在 translation 填入自然口語、台灣人一看就懂的繁體中文翻譯；若只有背景音樂、雜音、無人說話或已經是中文，請回傳 {\"skip\": true, \"original\": \"\", \"translation\": \"\"}。"
+                            "text": "請仔細聽這段社群影片語音並自動偵測說話語言（例如泰文、英文、日文、韓文、越文、印尼文等任意外語）。若是外語人聲，請在 JSON 的 original 填入原語言逐字稿，在 translation 填入自然口語、台灣人一看就懂的繁體中文翻譯；若只有背景音樂、笑聲雜音、無人說話或已經是中文，請回傳 {\"skip\": true, \"original\": \"\", \"translation\": \"\"}，絕對不要憑空捏造對話。"
                         ]
                     ]
                 ]
@@ -194,14 +191,115 @@ final class TranslationEngine {
             ]
         ]
 
-        let rawText = try await performGeminiRequest(url: url, body: body)
+        let rawText = try await performGeminiRequestWithAutoFallback(
+            preferredModel: preferredModel,
+            apiKey: apiKey,
+            body: body
+        )
         return try parseStructuredJSON(rawText, fallbackOriginal: "", badge: "Gemini 聽譯")
     }
 
-    private func performGeminiRequest(url: URL, body: [String: Any]) async throws -> String {
+    private func normalizeGeminiModel(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "models/", with: "")
+        return trimmed.isEmpty ? "gemini-3.5-flash-lite" : trimmed
+    }
+
+    /// 若模型名稱回傳 404（例如 Google 淘汰舊模型），自動向 Google API 查詢該 Key 目前最新可用的 Flash 模型並重試
+    private func performGeminiRequestWithAutoFallback(
+        preferredModel: String,
+        apiKey: String,
+        body: [String: Any]
+    ) async throws -> String {
+        do {
+            return try await performGeminiRequest(model: preferredModel, apiKey: apiKey, body: body)
+        } catch TranslationEngineError.httpError(404, let detail) {
+            // 1) 若錯誤訊息本身直接推薦了新模型名稱（例如 models/gemini-3.5-flash-lite），優先抓出來試
+            var candidates: [String] = []
+            if let suggested = extractSuggestedModel(from: detail), suggested != preferredModel {
+                candidates.append(suggested)
+            }
+            // 2) 向 Gemini /v1beta/models 動態列出此 Key 可用的 Flash 模型
+            let discovered = await discoverAvailableGeminiFlashModels(apiKey: apiKey)
+            for model in discovered where model != preferredModel && !candidates.contains(model) {
+                candidates.append(model)
+            }
+            // 3) 內建保底清單
+            for fallback in ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash-lite"] where fallback != preferredModel && !candidates.contains(fallback) {
+                candidates.append(fallback)
+            }
+
+            var lastError: Error = TranslationEngineError.httpError(404, detail)
+            for candidate in candidates.prefix(4) {
+                do {
+                    let result = try await performGeminiRequest(model: candidate, apiKey: apiKey, body: body)
+                    modelFallbackMap[preferredModel] = candidate
+                    return result
+                } catch {
+                    lastError = error
+                }
+            }
+            throw lastError
+        }
+    }
+
+    private func extractSuggestedModel(from errorText: String) -> String? {
+        let pattern = "models/([a-zA-Z0-9._-]+)"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let nsRange = NSRange(errorText.startIndex..., in: errorText)
+        let matches = regex.matches(in: errorText, range: nsRange)
+        // 通常第二個出現的 models/... 是「Please update your code to use models/...」
+        if matches.count >= 2, let range = Range(matches[1].range(at: 1), in: errorText) {
+            return String(errorText[range])
+        }
+        return nil
+    }
+
+    private func discoverAvailableGeminiFlashModels(apiKey: String) async -> [String] {
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models") else {
+            return []
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let models = json["models"] as? [[String: Any]] else {
+            return []
+        }
+
+        let validNames: [String] = models.compactMap { item in
+            guard let name = item["name"] as? String,
+                  let methods = item["supportedGenerationMethods"] as? [String],
+                  methods.contains("generateContent") else {
+                return nil
+            }
+            let short = name.replacingOccurrences(of: "models/", with: "")
+            let lower = short.lowercased()
+            guard lower.contains("gemini"), lower.contains("flash"), !lower.contains("embedding"), !lower.contains("tts") else {
+                return nil
+            }
+            return short
+        }
+
+        // 版本號越新、flash-lite / flash 越優先
+        return validNames.sorted { lhs, rhs in
+            lhs.localizedStandardCompare(rhs) == .orderedDescending
+        }
+    }
+
+    private func performGeminiRequest(model: String, apiKey: String, body: [String: Any]) async throws -> String {
+        let cleanModel = normalizeGeminiModel(model)
+        let urlString = "https://generativelanguage.googleapis.com/v1beta/models/\(cleanModel):generateContent"
+        guard let url = URL(string: urlString) else { throw TranslationEngineError.invalidURL }
+
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (data, response) = try await session.data(for: request)
@@ -210,7 +308,7 @@ final class TranslationEngine {
         }
         guard (200...299).contains(http.statusCode) else {
             let errText = String(data: data, encoding: .utf8) ?? ""
-            throw TranslationEngineError.httpError(http.statusCode, String(errText.prefix(200)))
+            throw TranslationEngineError.httpError(http.statusCode, String(errText.prefix(260)))
         }
 
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],

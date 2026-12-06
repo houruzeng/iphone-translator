@@ -8,8 +8,12 @@ final class SettingsStore {
 
     func loadSettings() -> TranslatorSettings {
         guard let data = defaults.data(forKey: AppConstants.userDefaultsSettingsKey),
-              let decoded = try? JSONDecoder().decode(TranslatorSettings.self, from: data) else {
+              var decoded = try? JSONDecoder().decode(TranslatorSettings.self, from: data) else {
             return TranslatorSettings()
+        }
+        // 自動將已退役的舊預設模型遷移至最新免費模型
+        if decoded.geminiModel == "gemini-2.5-flash" || decoded.geminiModel == "gemini-2.0-flash" {
+            decoded.geminiModel = "gemini-3.5-flash-lite"
         }
         return decoded
     }

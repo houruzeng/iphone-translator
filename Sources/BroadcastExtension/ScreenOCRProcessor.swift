@@ -41,6 +41,13 @@ final class ScreenOCRProcessor {
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = true
             request.automaticallyDetectsLanguage = true
+            if let supported = try? request.supportedRecognitionLanguages() {
+                let desired = ["th-TH", "en-US", "ja-JP", "ko-KR", "vi-VN", "zh-Hant", "zh-Hans"]
+                let filtered = desired.filter { supported.contains($0) }
+                if !filtered.isEmpty {
+                    request.recognitionLanguages = filtered
+                }
+            }
             request.minimumTextHeight = 0.018
             // 跳過頂部狀態列（8%）與底部導覽列（8%），專注於貼文與影片字幕區
             request.regionOfInterest = CGRect(x: 0.02, y: 0.08, width: 0.96, height: 0.84)
