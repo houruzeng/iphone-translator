@@ -10,14 +10,19 @@ final class ScreenOCRProcessor {
     private var lastRecognizedText: String = ""
     private var pendingCandidateText: String = ""
     private var pendingCandidateMatches: Int = 0
+    private var speedProfile: SpeedProfile = .turbo
 
-    /// 節流間隔（秒）：兼顧即時性與 ReplayKit 50MB 記憶體安全線
-    private let minimumInterval: TimeInterval = 1.15
+    func updateSpeedProfile(_ profile: SpeedProfile) {
+        lock.lock()
+        speedProfile = profile
+        lock.unlock()
+    }
 
     func process(sampleBuffer: CMSampleBuffer, force: Bool, onTextReady: @escaping (String) -> Void) {
         let now = Date().timeIntervalSince1970
 
         lock.lock()
+        let minimumInterval: TimeInterval = (speedProfile == .turbo) ? 0.55 : 0.95
         if isProcessing {
             lock.unlock()
             return
@@ -84,21 +89,27 @@ final class ScreenOCRProcessor {
                     shouldEmit = true
                 } else {
                     let simWithLast = SubtitleFormatter.similarity(cleaned, lastRecognizedText)
-                    if simWithLast < 0.76 {
-                        // 稍微確認畫面穩定（滑動過程中不浪費 API），連續 2 次或大幅變動即送翻
-                        let simWithPending = SubtitleFormatter.similarity(cleaned, pendingCandidateText)
-                        if simWithPending >= 0.70 {
-                            pendingCandidateMatches += 1
-                        } else {
-                            pendingCandidateText = cleaned
-                            pendingCandidateMatches = 1
-                        }
-
-                        if pendingCandidateMatches >= 2 || cleaned.count >= 24 {
+                    if simWithLast < 0.78 {
+                        // 內容大幅變化時立刻送翻，不需白等兩幀；僅微幅變動才確認穩定
+                        if simWithLast < 0.58 || cleaned.count >= 16 {
                             lastRecognizedText = cleaned
                             pendingCandidateText = ""
                             pendingCandidateMatches = 0
                             shouldEmit = true
+                        } else {
+                            let simWithPending = SubtitleFormatter.similarity(cleaned, pendingCandidateText)
+                            if simWithPending >= 0.70 {
+                                pendingCandidateMatches += 1
+                            } else {
+                                pendingCandidateText = cleaned
+                                pendingCandidateMatches = 1
+                            }
+                            if pendingCandidateMatches >= 2 {
+                                lastRecognizedText = cleaned
+                                pendingCandidateText = ""
+                                pendingCandidateMatches = 0
+                                shouldEmit = true
+                            }
                         }
                     }
                 }

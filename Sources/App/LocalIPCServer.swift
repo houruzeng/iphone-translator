@@ -65,7 +65,7 @@ final class LocalIPCServer {
                 if let payload = try? JSONDecoder().decode(BroadcastPayload.self, from: bodyData) {
                     statusResponse = self.onPayload(payload)
                 } else {
-                    statusResponse = BroadcastStatusResponse(ok: false, captureMode: .autoBoth, forceOCRToken: 0)
+                    statusResponse = BroadcastStatusResponse(ok: false, captureMode: .autoBoth, speedProfile: .turbo, forceOCRToken: 0)
                 }
                 self.sendJSONResponse(statusResponse, over: connection)
                 return

@@ -114,6 +114,10 @@ final class SampleHandler: RPBroadcastSampleHandler {
                         self.pendingForceOCR = true
                     }
                     self.stateLock.unlock()
+                    if let profile = status.speedProfile {
+                        self.audioCollector.updateSpeedProfile(profile)
+                        self.ocrProcessor.updateSpeedProfile(profile)
+                    }
                 }
                 completion?()
             }

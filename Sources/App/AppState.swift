@@ -37,6 +37,7 @@ final class AppState: ObservableObject {
 
     private let bridgeLock = NSLock()
     private var bridgeCaptureMode: CaptureMode = .autoBoth
+    private var bridgeSpeedProfile: SpeedProfile = .turbo
     private var bridgeForceOCRToken: Int = 0
 
     private var lastBroadcastHeartbeat: Date?
@@ -53,6 +54,7 @@ final class AppState: ObservableObject {
         self.latestEngineBadge = loaded.effectiveProvider.shortBadge
         self.history = SettingsStore.shared.loadHistory()
         self.bridgeCaptureMode = loaded.captureMode
+        self.bridgeSpeedProfile = loaded.speedProfile
 
         configurePiPCallbacks()
         startLocalIPCServer()
@@ -160,7 +162,7 @@ final class AppState: ObservableObject {
     private func startLocalIPCServer() {
         let server = LocalIPCServer { [weak self] payload in
             guard let self else {
-                return BroadcastStatusResponse(ok: false, captureMode: .autoBoth, forceOCRToken: 0)
+                return BroadcastStatusResponse(ok: false, captureMode: .autoBoth, speedProfile: .turbo, forceOCRToken: 0)
             }
             Task { @MainActor in
                 self.handleIncomingPayload(payload)
@@ -189,15 +191,17 @@ final class AppState: ObservableObject {
     private func syncSharedBridgeState() {
         bridgeLock.lock()
         bridgeCaptureMode = settings.captureMode
+        bridgeSpeedProfile = settings.speedProfile
         bridgeLock.unlock()
     }
 
     private func currentBridgeStatusResponse() -> BroadcastStatusResponse {
         bridgeLock.lock()
         let mode = bridgeCaptureMode
+        let profile = bridgeSpeedProfile
         let token = bridgeForceOCRToken
         bridgeLock.unlock()
-        return BroadcastStatusResponse(ok: true, captureMode: mode, forceOCRToken: token)
+        return BroadcastStatusResponse(ok: true, captureMode: mode, speedProfile: profile, forceOCRToken: token)
     }
 
     private func handleIncomingPayload(_ payload: BroadcastPayload) {
@@ -360,7 +364,7 @@ final class AppState: ObservableObject {
                 translatedText: latestTranslatedText,
                 originalText: latestOriginalText,
                 sourceBadge: sourceBadge,
-                engineBadge: settings.effectiveProvider.shortBadge,
+                engineBadge: latestEngineBadge.isEmpty ? settings.effectiveProvider.shortBadge : latestEngineBadge,
                 captureModeLabel: settings.captureMode.shortLabel,
                 showOriginal: showOriginal,
                 isBroadcasting: isBroadcasting,

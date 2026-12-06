@@ -151,7 +151,13 @@ struct SettingsView: View {
     }
 
     private var styleAndDisplaySection: some View {
-        Section("翻譯語氣與字幕樣式") {
+        Section("翻譯速度、語氣與字幕樣式") {
+            Picker("即時反應速度", selection: $appState.settings.speedProfile) {
+                ForEach(SpeedProfile.allCases) { profile in
+                    Text(profile.displayName).tag(profile)
+                }
+            }
+
             Picker("中文翻譯風格", selection: $appState.settings.style) {
                 ForEach(TranslationStyle.allCases) { style in
                     Text(style.displayName).tag(style)

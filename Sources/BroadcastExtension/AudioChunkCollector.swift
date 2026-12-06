@@ -12,12 +12,14 @@ final class AudioChunkCollector {
     private var hasDetectedSpeech = false
     private var speechSampleCount = 0
     private var trailingSilenceSamples = 0
+    private var noiseFloorRMS: Float = 0.008
+    private var speedProfile: SpeedProfile = .turbo
 
-    // 參數設定：兼顧即時字幕延遲與完整語句語意
-    private let speechRMSThreshold: Float = 0.012
-    private let minSpeechDurationSeconds: Double = 1.15
-    private let silenceBreakSeconds: Double = 0.72
-    private let maxChunkDurationSeconds: Double = 4.5
+    func updateSpeedProfile(_ profile: SpeedProfile) {
+        lock.lock()
+        speedProfile = profile
+        lock.unlock()
+    }
 
     func append(sampleBuffer: CMSampleBuffer, onWAVReady: @escaping (Data) -> Void) {
         guard let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
@@ -40,11 +42,23 @@ final class AudioChunkCollector {
             sumSq += f * f
         }
         let rms = sqrt(sumSq / Float(downsampled.count))
-        let isSpeechFrame = rms >= speechRMSThreshold
 
         var wavToEmit: Data?
 
         lock.lock()
+        // 動態追蹤背景音樂／環境底噪，讓有 BGM 的短影音也能準確抓到講話停頓
+        if rms < noiseFloorRMS {
+            noiseFloorRMS = noiseFloorRMS * 0.85 + rms * 0.15
+        } else {
+            noiseFloorRMS = min(0.035, noiseFloorRMS * 0.992 + rms * 0.008)
+        }
+        let dynamicThreshold = max(0.011, noiseFloorRMS * 1.45)
+        let isSpeechFrame = rms >= dynamicThreshold
+
+        let minSpeechDuration: Double = (speedProfile == .turbo) ? 0.72 : 1.10
+        let silenceBreak: Double = (speedProfile == .turbo) ? 0.38 : 0.65
+        let maxChunkDuration: Double = (speedProfile == .turbo) ? 2.35 : 3.80
+
         if isSpeechFrame {
             hasDetectedSpeech = true
             speechSampleCount += downsampled.count
@@ -60,15 +74,15 @@ final class AudioChunkCollector {
         let silenceSeconds = Double(trailingSilenceSamples) / targetSampleRate
 
         if hasDetectedSpeech {
-            let naturalPause = (silenceSeconds >= silenceBreakSeconds && speechSeconds >= minSpeechDurationSeconds)
-            let hitMaxDuration = (totalSeconds >= maxChunkDurationSeconds)
+            let naturalPause = (silenceSeconds >= silenceBreak && speechSeconds >= minSpeechDuration)
+            let hitMaxDuration = (totalSeconds >= maxChunkDuration)
 
             if naturalPause || hitMaxDuration {
-                if speechSeconds >= 0.65 {
+                if speechSeconds >= 0.45 {
                     wavToEmit = encodeWAV(samples: samples16k, sampleRate: Int(targetSampleRate))
                 }
                 resetLocked()
-            } else if silenceSeconds >= 1.5 {
+            } else if silenceSeconds >= 1.1 {
                 // 短暫雜音未達說話門檻，直接丟棄省流量
                 resetLocked()
             }

@@ -36,6 +36,7 @@ enum TranslationEngineError: LocalizedError {
 final class TranslationEngine {
     private let session: URLSession
     private var modelFallbackMap: [String: String] = [:]
+    private var modelsRejectingThinkingConfig = Set<String>()
 
     init() {
         let config = URLSessionConfiguration.default
@@ -128,6 +129,7 @@ final class TranslationEngine {
             throw TranslationEngineError.missingAPIKey("Gemini")
         }
 
+        let startTime = Date()
         let baseModel = normalizeGeminiModel(settings.geminiModel)
         let preferredModel = modelFallbackMap[baseModel] ?? baseModel
 
@@ -138,13 +140,14 @@ final class TranslationEngine {
             "contents": [
                 [
                     "role": "user",
-                    "parts": [["text": "以下是社群畫面擷取到的內容（可能是英文、泰文、日文、韓文或任意外語），請自動偵測語言並翻成自然易懂的台灣繁體中文：\n\(text)"]]
+                    "parts": [["text": "自動偵測語言並翻成自然台灣繁體中文：\n\(text)"]]
                 ]
             ],
-            "generationConfig": [
-                "temperature": 0.3,
-                "responseMimeType": "application/json"
-            ]
+            "generationConfig": geminiGenerationConfig(
+                temperature: 0.25,
+                model: preferredModel,
+                turbo: settings.speedProfile == .turbo
+            )
         ]
 
         let rawText = try await performGeminiRequestWithAutoFallback(
@@ -152,7 +155,8 @@ final class TranslationEngine {
             apiKey: apiKey,
             body: body
         )
-        return try parseStructuredJSON(rawText, fallbackOriginal: text, badge: "Gemini AI")
+        let elapsed = String(format: "%.1fs", Date().timeIntervalSince(startTime))
+        return try parseStructuredJSON(rawText, fallbackOriginal: text, badge: "Gemini \(elapsed)")
     }
 
     private func translateAudioWithGemini(wavData: Data, settings: TranslatorSettings) async throws -> TranslationResult {
@@ -161,6 +165,7 @@ final class TranslationEngine {
             throw TranslationEngineError.missingAPIKey("Gemini")
         }
 
+        let startTime = Date()
         let baseModel = normalizeGeminiModel(settings.geminiModel)
         let preferredModel = modelFallbackMap[baseModel] ?? baseModel
 
@@ -180,15 +185,16 @@ final class TranslationEngine {
                             ]
                         ],
                         [
-                            "text": "請仔細聽這段社群影片語音並自動偵測說話語言（例如泰文、英文、日文、韓文、越文、印尼文等任意外語）。若是外語人聲，請在 JSON 的 original 填入原語言逐字稿，在 translation 填入自然口語、台灣人一看就懂的繁體中文翻譯；若只有背景音樂、笑聲雜音、無人說話或已經是中文，請回傳 {\"skip\": true, \"original\": \"\", \"translation\": \"\"}，絕對不要憑空捏造對話。"
+                            "text": "自動偵測語音語言（如泰文/英文/日文/韓文等），在 JSON 的 original 填原文、translation 填自然台灣口語繁體中文；若只有音樂雜音或已為中文，回傳 {\"skip\":true,\"original\":\"\",\"translation\":\"\"}，勿捏造。"
                         ]
                     ]
                 ]
             ],
-            "generationConfig": [
-                "temperature": 0.2,
-                "responseMimeType": "application/json"
-            ]
+            "generationConfig": geminiGenerationConfig(
+                temperature: 0.2,
+                model: preferredModel,
+                turbo: settings.speedProfile == .turbo
+            )
         ]
 
         let rawText = try await performGeminiRequestWithAutoFallback(
@@ -196,7 +202,21 @@ final class TranslationEngine {
             apiKey: apiKey,
             body: body
         )
-        return try parseStructuredJSON(rawText, fallbackOriginal: "", badge: "Gemini 聽譯")
+        let elapsed = String(format: "%.1fs", Date().timeIntervalSince(startTime))
+        return try parseStructuredJSON(rawText, fallbackOriginal: "", badge: "Gemini 聽譯 \(elapsed)")
+    }
+
+    private func geminiGenerationConfig(temperature: Double, model: String, turbo: Bool) -> [String: Any] {
+        var config: [String: Any] = [
+            "temperature": temperature,
+            "maxOutputTokens": 240,
+            "responseMimeType": "application/json"
+        ]
+        // 關閉 Gemini 深度思考預算，將每次翻譯回應時間壓縮 2~3 倍
+        if turbo && !modelsRejectingThinkingConfig.contains(model) {
+            config["thinkingConfig"] = ["thinkingBudget": 0]
+        }
+        return config
     }
 
     private func normalizeGeminiModel(_ raw: String) -> String {
@@ -205,7 +225,8 @@ final class TranslationEngine {
         return trimmed.isEmpty ? "gemini-3.5-flash-lite" : trimmed
     }
 
-    /// 若模型名稱回傳 404（例如 Google 淘汰舊模型），自動向 Google API 查詢該 Key 目前最新可用的 Flash 模型並重試
+    /// 若模型名稱回傳 404（例如 Google 淘汰舊模型），自動向 Google API 查詢該 Key 目前最新可用的 Flash 模型並重試；
+    /// 若模型不支援 thinkingConfig 回傳 400，自動移除該參數並重試。
     private func performGeminiRequestWithAutoFallback(
         preferredModel: String,
         apiKey: String,
@@ -213,6 +234,14 @@ final class TranslationEngine {
     ) async throws -> String {
         do {
             return try await performGeminiRequest(model: preferredModel, apiKey: apiKey, body: body)
+        } catch TranslationEngineError.httpError(400, let detail) where detail.lowercased().contains("thinking") {
+            modelsRejectingThinkingConfig.insert(preferredModel)
+            var strippedBody = body
+            if var genCfg = strippedBody["generationConfig"] as? [String: Any] {
+                genCfg.removeValue(forKey: "thinkingConfig")
+                strippedBody["generationConfig"] = genCfg
+            }
+            return try await performGeminiRequest(model: preferredModel, apiKey: apiKey, body: strippedBody)
         } catch TranslationEngineError.httpError(404, let detail) {
             // 1) 若錯誤訊息本身直接推薦了新模型名稱（例如 models/gemini-3.5-flash-lite），優先抓出來試
             var candidates: [String] = []

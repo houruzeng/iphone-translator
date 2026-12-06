@@ -125,10 +125,25 @@ enum SpeechSourceLanguage: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+enum SpeedProfile: String, CaseIterable, Codable, Identifiable {
+    case turbo = "turbo"
+    case balanced = "balanced"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .turbo: return "極速即時（預設・2.3 秒切句最快）"
+        case .balanced: return "完整語句（3.8 秒切句・長句更完整）"
+        }
+    }
+}
+
 struct TranslatorSettings: Codable, Equatable {
     var provider: TranslationProvider = .zeroKeyFree
     var style: TranslationStyle = .naturalTaiwan
     var captureMode: CaptureMode = .autoBoth
+    var speedProfile: SpeedProfile = .turbo
     var showOriginalByDefault: Bool = false
     var subtitleFontScale: Double = 1.0
 
@@ -147,6 +162,26 @@ struct TranslatorSettings: Codable, Equatable {
 
     // 免 Key 模式下用於蘋果內建語音辨識的來源語言（Gemini/Groq 會自動偵測任意語言）
     var fallbackSpeechLanguage: SpeechSourceLanguage = .english
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try c.decodeIfPresent(TranslationProvider.self, forKey: .provider) ?? .zeroKeyFree
+        style = try c.decodeIfPresent(TranslationStyle.self, forKey: .style) ?? .naturalTaiwan
+        captureMode = try c.decodeIfPresent(CaptureMode.self, forKey: .captureMode) ?? .autoBoth
+        speedProfile = try c.decodeIfPresent(SpeedProfile.self, forKey: .speedProfile) ?? .turbo
+        showOriginalByDefault = try c.decodeIfPresent(Bool.self, forKey: .showOriginalByDefault) ?? false
+        subtitleFontScale = try c.decodeIfPresent(Double.self, forKey: .subtitleFontScale) ?? 1.0
+        geminiAPIKey = try c.decodeIfPresent(String.self, forKey: .geminiAPIKey) ?? ""
+        geminiModel = try c.decodeIfPresent(String.self, forKey: .geminiModel) ?? "gemini-3.5-flash-lite"
+        groqAPIKey = try c.decodeIfPresent(String.self, forKey: .groqAPIKey) ?? ""
+        groqChatModel = try c.decodeIfPresent(String.self, forKey: .groqChatModel) ?? "llama-3.3-70b-versatile"
+        customBaseURL = try c.decodeIfPresent(String.self, forKey: .customBaseURL) ?? "https://api.openai.com/v1"
+        customAPIKey = try c.decodeIfPresent(String.self, forKey: .customAPIKey) ?? ""
+        customModel = try c.decodeIfPresent(String.self, forKey: .customModel) ?? "gpt-4o-mini"
+        fallbackSpeechLanguage = try c.decodeIfPresent(SpeechSourceLanguage.self, forKey: .fallbackSpeechLanguage) ?? .english
+    }
 
     /// 實際生效的引擎（若使用者選 Gemini/Groq 但尚未填 Key，自動安全退回免 Key 模式）
     var effectiveProvider: TranslationProvider {
@@ -218,5 +253,6 @@ struct BroadcastPayload: Codable {
 struct BroadcastStatusResponse: Codable {
     let ok: Bool
     let captureMode: CaptureMode
+    let speedProfile: SpeedProfile?
     let forceOCRToken: Int
 }
